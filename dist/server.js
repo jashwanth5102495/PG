@@ -13,7 +13,7 @@ const routes_1 = __importDefault(require("./routes"));
 const error_1 = require("./middleware/error");
 const path_1 = __importDefault(require("path"));
 const app = (0, express_1.default)();
-app.use((0, helmet_1.default)());
+app.use((0, helmet_1.default)({ crossOriginResourcePolicy: { policy: 'cross-origin' }, crossOriginOpenerPolicy: false, contentSecurityPolicy: false }));
 const corsOrigins = env_1.env.corsOrigin.split(',').map((s) => s.trim()).filter(Boolean);
 app.use((0, cors_1.default)({ origin: corsOrigins, credentials: true }));
 app.use(express_1.default.json({ limit: '10mb' }));

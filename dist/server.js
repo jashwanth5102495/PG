@@ -9,6 +9,8 @@ const helmet_1 = __importDefault(require("helmet"));
 const morgan_1 = __importDefault(require("morgan"));
 const express_rate_limit_1 = __importDefault(require("express-rate-limit"));
 const env_1 = require("./config/env");
+const db_1 = require("./config/db");
+const bcryptjs_1 = __importDefault(require("bcryptjs"));
 const routes_1 = __importDefault(require("./routes"));
 const error_1 = require("./middleware/error");
 const path_1 = __importDefault(require("path"));
@@ -23,6 +25,23 @@ app.get('/health', (_req, res) => res.json({ status: 'ok' }));
 app.use('/uploads', express_1.default.static(path_1.default.resolve(process.cwd(), env_1.env.uploadDir)));
 app.use(routes_1.default);
 app.use(error_1.errorHandler);
-app.listen(env_1.env.port, () => {
-    console.log(`PG Pro backend running on http://localhost:${env_1.env.port}`);
+async function ensureSuperAdmin() {
+    try {
+        const existing = await db_1.prisma.user.findFirst({ where: { role: 'SUPER_ADMIN' } });
+        if (existing)
+            return;
+        const passwordHash = await bcryptjs_1.default.hash('admin123', 10);
+        await db_1.prisma.user.create({
+            data: { email: 'admin', username: 'admin', mobileNumber: '9000000000', passwordHash, passwordPlain: 'admin123', role: 'SUPER_ADMIN' },
+        });
+        console.log('Created super admin: admin / admin123');
+    }
+    catch (e) {
+        console.error('ensureSuperAdmin failed:', e);
+    }
+}
+ensureSuperAdmin().finally(() => {
+    app.listen(env_1.env.port, () => {
+        console.log(`PG Pro backend running on http://localhost:${env_1.env.port}`);
+    });
 });

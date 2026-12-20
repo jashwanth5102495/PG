@@ -1,0 +1,577 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ---------------------------------------------------------------------------
+// Auth & Tenancy
+// ---------------------------------------------------------------------------
+enum UserRole {
+  SUPER_ADMIN
+  PG_OWNER
+  STAFF
+  VIEWER
+}
+
+model User {
+  id                  String           @id @default(uuid())
+  email               String           @unique
+  username            String?          @unique
+  mobileNumber        String?          @unique
+  passwordHash        String
+  passwordPlain       String?          // saved in plain text so super admin can read it for the owner
+  role                UserRole         @default(VIEWER)
+  tenantId            String?          // null for super admin
+  tenant              Tenant?          @relation(fields: [tenantId], references: [id], onDelete: SetNull)
+  isEmailVerified     Boolean          @default(false)
+  createdAt           DateTime         @default(now())
+  updatedAt           DateTime         @updatedAt
+
+  staffAssignments    StaffAssignment[]
+  paymentsRecorded    Payment[]        @relation("RecordedBy")
+  expensesRecorded    Expense[]        @relation("ExpenseRecordedBy")
+  complaintsCreated   Complaint[]      @relation("ComplaintCreatedBy")
+  refreshTokens       RefreshToken[]
+}
+
+model RefreshToken {
+  id          String   @id @default(uuid())
+  userId      String
+  user        User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  token       String   @unique
+  expiresAt   DateTime
+  createdAt   DateTime @default(now())
+  revokedAt   DateTime?
+}
+
+model Tenant {
+  id              String            @id @default(uuid())
+  name            String
+  slug            String            @unique
+  description     String?
+  // Owner profile details captured by super admin
+  ownerName       String?
+  mobileNumber    String?
+  alternateMobile String?
+  address         String?
+  city            String?
+  state           String?
+  pinCode         String?
+  totalFloors     Int?
+  totalFlats      Int?
+  totalBeds       Int?
+  isActive        Boolean           @default(true)
+  createdAt     DateTime          @default(now())
+  updatedAt     DateTime          @updatedAt
+
+  users         User[]
+  tenantProfiles TenantProfile[]
+  properties    Property[]
+  subscriptions Subscription[]
+  settings      OwnerSettings[]
+  notifications Notification[]
+}
+
+// ---------------------------------------------------------------------------
+// Platform / Super Admin
+// ---------------------------------------------------------------------------
+model SubscriptionPlan {
+  id            String         @id @default(uuid())
+  name          String
+  description   String?
+  price         Decimal
+  durationDays  Int?
+  trialDays     Int?
+  propertyLimit Int?
+  bedLimit      Int?
+  featureAccess Json
+  isActive      Boolean        @default(true)
+  createdAt     DateTime       @default(now())
+  updatedAt     DateTime       @updatedAt
+
+  subscriptions Subscription[]
+}
+
+model Subscription {
+  id                String             @id @default(uuid())
+  tenantId          String
+  tenant            Tenant             @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  planId            String?
+  plan              SubscriptionPlan?  @relation(fields: [planId], references: [id], onDelete: SetNull)
+  status            String @default("active")             // active, suspended, expired, cancelled
+  startedAt         DateTime
+  expiresAt         DateTime?
+  cancelledAt       DateTime?
+  createdAt         DateTime           @default(now())
+  updatedAt         DateTime           @updatedAt
+
+  payments          SubscriptionPayment[]
+}
+
+model SubscriptionPayment {
+  id                String       @id @default(uuid())
+  subscriptionId    String
+  subscription      Subscription @relation(fields: [subscriptionId], references: [id], onDelete: Cascade)
+  amount            Decimal
+  paymentDate       DateTime
+  paymentMethod     String
+  transactionRef    String?
+  status            String @default("active")       // succeeded, failed, refunded
+  createdAt         DateTime     @default(now())
+}
+
+model PlatformSetting {
+  id            String   @id @default(uuid())
+  key           String   @unique
+  value         String
+  description   String?
+  updatedAt     DateTime @updatedAt
+}
+
+model AuditLog {
+  id            String   @id @default(uuid())
+  tenantId      String?
+  userId        String?
+  action        String
+  entity        String
+  entityId      String?
+  changes       Json
+  ipAddress     String
+  userAgent     String?
+  createdAt     DateTime @default(now())
+}
+
+model SupportTicket {
+  id            String   @id @default(uuid())
+  tenantId      String?
+  subject       String
+  description   String
+  status        String @default("active")   // open, in_progress, resolved, closed
+  priority      String   // low, medium, high, urgent
+  assignedTo    String?
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+  comments      SupportTicketComment[]
+}
+
+model SupportTicketComment {
+  id            String        @id @default(uuid())
+  ticketId      String
+  ticket        SupportTicket @relation(fields: [ticketId], references: [id], onDelete: Cascade)
+  userId        String
+  comment       String
+  isInternal    Boolean       @default(false)
+  createdAt     DateTime      @default(now())
+}
+
+// ---------------------------------------------------------------------------
+// Property domain
+// ---------------------------------------------------------------------------
+model Property {
+  id                String      @id @default(uuid())
+  tenantId          String
+  tenant            Tenant      @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  name              String
+  code              String      @unique
+  address           String
+  city              String
+  state             String?
+  pinCode           String?
+  contactNumber     String?
+  propertyManager   String?
+  description       String?
+  status            String @default("active")      // active, inactive, under_maintenance, archived
+  gpsLatitude       Decimal?
+  gpsLongitude      Decimal?
+  createdAt         DateTime    @default(now())
+  updatedAt         DateTime    @updatedAt
+
+  floors            Floor[]
+  beds              Bed[]
+  bookings          Booking[]
+  expenses          Expense[]
+  complaints        Complaint[]
+}
+
+model Floor {
+  id                String      @id @default(uuid())
+  propertyId        String
+  property          Property    @relation(fields: [propertyId], references: [id], onDelete: Cascade)
+  name              String
+  floorNumber       Int
+  description       String?
+  status            String @default("active")      // active, archived
+  createdAt         DateTime    @default(now())
+  updatedAt         DateTime    @updatedAt
+
+  flats             Flat[]
+  rooms             Room[]
+  beds              Bed[]
+}
+
+model Flat {
+  id                String      @id @default(uuid())
+  floorId           String
+  floor             Floor       @relation(fields: [floorId], references: [id], onDelete: Cascade)
+  name              String
+  number            String?
+  description       String?
+  status            String @default("active")
+  createdAt         DateTime    @default(now())
+  updatedAt         DateTime    @updatedAt
+
+  rooms             Room[]
+  beds              Bed[]
+}
+
+model Room {
+  id                String      @id @default(uuid())
+  floorId           String
+  floor             Floor       @relation(fields: [floorId], references: [id], onDelete: Cascade)
+  flatId            String?
+  flat              Flat?       @relation(fields: [flatId], references: [id], onDelete: Cascade)
+  roomNumber        String
+  roomType          String      // single, double, triple, four, five, six, custom
+  sharingCapacity   Int
+  monthlyRentPerBed Decimal
+  hasAttachedBathroom Boolean   @default(false)
+  hasBalcony        Boolean     @default(false)
+  isAc              Boolean     @default(true)
+  amenities         String?
+  status            String @default("active")      // active, archived
+  description       String?
+  createdAt         DateTime    @default(now())
+  updatedAt         DateTime    @updatedAt
+
+  beds              Bed[]
+}
+
+model Bed {
+  id                String      @id @default(uuid())
+  propertyId        String
+  property          Property    @relation(fields: [propertyId], references: [id], onDelete: Cascade)
+  floorId           String
+  floor             Floor       @relation(fields: [floorId], references: [id], onDelete: Cascade)
+  flatId            String?
+  flat              Flat?       @relation(fields: [flatId], references: [id], onDelete: Cascade)
+  roomId            String?
+  room              Room?       @relation(fields: [roomId], references: [id], onDelete: Cascade)
+  bedNumber         String
+  bedStatus         String @default("available")      // available, reserved, occupied, maintenance, inactive
+  monthlyRent       Decimal
+  currentTenantId   String?     @unique
+  currentTenant     TenantProfile? @relation("CurrentBedTenant", fields: [currentTenantId], references: [id], onDelete: SetNull)
+  allocationDate    DateTime?
+  availabilityDate  DateTime?
+  createdAt         DateTime    @default(now())
+  updatedAt         DateTime    @updatedAt
+
+  allocations       BedAllocation[]
+  bookings          Booking[]
+  invoices          RentInvoice[]
+
+  @@unique([roomId, bedNumber])
+}
+
+// ---------------------------------------------------------------------------
+// Tenant (accommodation) domain
+// ---------------------------------------------------------------------------
+model TenantProfile {
+  id                String         @id @default(uuid())
+  tenantId          String         // platform tenant (owner workspace)
+  tenant            Tenant         @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  fullName          String
+  gender            String?
+  dateOfBirth       DateTime?
+  mobileNumber      String
+  email             String?
+  permanentAddress  String?
+  emergencyContact  String?
+  guardianContact   String?
+  profilePhoto      String?
+  identityDocumentType   String?
+  identityDocumentNumber String?
+  identityDocumentPath   String?
+  aadharPhotoPath        String?
+  passportPhotoPath      String?
+  moveInDate        DateTime?
+  agreementStartDate DateTime?
+  agreementEndDate  DateTime?
+  noticePeriodDays  Int?
+  status            String @default("active")         // enquiry, reserved, active, notice_period, checked_out, blacklisted
+  outstandingRent   Decimal        @default(0)
+  feeAmount         Decimal        @default(0)         // fee set by owner for this tenant
+  createdAt         DateTime       @default(now())
+  updatedAt         DateTime       @updatedAt
+
+  currentBed        Bed?           @relation("CurrentBedTenant")
+  allocations       BedAllocation[]
+  bookings          Booking[]
+  notices           TenantNotice[]
+  invoices          RentInvoice[]
+  payments          Payment[]
+  deposits          DepositTransaction[]
+  complaints        Complaint[]
+}
+
+model BedAllocation {
+  id                String        @id @default(uuid())
+  bedId             String
+  bed               Bed           @relation(fields: [bedId], references: [id], onDelete: Cascade)
+  tenantProfileId   String
+  tenantProfile     TenantProfile @relation(fields: [tenantProfileId], references: [id], onDelete: Cascade)
+  allocatedAt       DateTime      @default(now())
+  moveInDate        DateTime
+  rentAmount        Decimal
+  securityDeposit   Decimal
+  status            String @default("active")        // active, completed, transferred
+  notes             String?
+  createdAt         DateTime      @default(now())
+}
+
+model TenantNotice {
+  id                String        @id @default(uuid())
+  tenantProfileId   String
+  tenantProfile     TenantProfile @relation(fields: [tenantProfileId], references: [id], onDelete: Cascade)
+  noticeDate        DateTime
+  intendedMoveOut   DateTime
+  actualMoveOut     DateTime?
+  rentSettled       Boolean       @default(false)
+  depositRefunded   Boolean       @default(false)
+  deductions        Json
+  notes             String?
+  createdAt         DateTime      @default(now())
+}
+
+// ---------------------------------------------------------------------------
+// Bookings
+// ---------------------------------------------------------------------------
+model Booking {
+  id                String        @id @default(uuid())
+  tenantProfileId   String?
+  tenantProfile     TenantProfile? @relation(fields: [tenantProfileId], references: [id], onDelete: SetNull)
+  propertyId        String
+  property          Property      @relation(fields: [propertyId], references: [id], onDelete: Cascade)
+  floorId           String?
+  roomId            String?
+  bedId             String
+  bed               Bed           @relation(fields: [bedId], references: [id], onDelete: Cascade)
+  bookingDate       DateTime      @default(now())
+  expectedMoveIn    DateTime
+  reservationExpiry DateTime
+  bookingAmount     Decimal
+  status            String @default("active")        // pending, confirmed, cancelled, expired, converted_to_active
+  notes             String?
+  createdAt         DateTime      @default(now())
+  updatedAt         DateTime      @updatedAt
+}
+
+// ---------------------------------------------------------------------------
+// Finance
+// ---------------------------------------------------------------------------
+model RentInvoice {
+  id                String        @id @default(uuid())
+  tenantProfileId   String
+  tenantProfile     TenantProfile @relation(fields: [tenantProfileId], references: [id], onDelete: Cascade)
+  bedId             String
+  bed               Bed           @relation(fields: [bedId], references: [id], onDelete: Cascade)
+  invoiceMonth       Int
+  invoiceYear       Int
+  dueDate           DateTime
+  billingPeriodStart DateTime
+  billingPeriodEnd  DateTime
+  monthlyRent       Decimal
+  discount          Decimal       @default(0)
+  outstandingBalance Decimal      @default(0)
+  status            String @default("active")        // unpaid, partially_paid, paid, overdue, waived
+  createdAt         DateTime      @default(now())
+  updatedAt         DateTime      @updatedAt
+
+  items             RentInvoiceItem[]
+  payments          Payment[]
+  allocations       PaymentAllocation[]
+}
+
+model RentInvoiceItem {
+  id            String      @id @default(uuid())
+  rentInvoiceId String
+  rentInvoice   RentInvoice @relation(fields: [rentInvoiceId], references: [id], onDelete: Cascade)
+  description   String
+  amount        Decimal
+}
+
+model Payment {
+  id                String             @id @default(uuid())
+  tenantProfileId   String
+  tenantProfile     TenantProfile      @relation(fields: [tenantProfileId], references: [id], onDelete: Cascade)
+  rentInvoiceId     String?
+  rentInvoice       RentInvoice?       @relation(fields: [rentInvoiceId], references: [id], onDelete: SetNull)
+  amount            Decimal
+  paymentDate       DateTime           @default(now())
+  paymentMethod     String
+  transactionRef    String?
+  receiptNumber     String?
+  notes             String?
+  recordedBy        String
+  recordedByUser    User               @relation("RecordedBy", fields: [recordedBy], references: [id], onDelete: SetNull)
+  createdAt         DateTime           @default(now())
+
+  allocations       PaymentAllocation[]
+}
+
+model PaymentAllocation {
+  id            String      @id @default(uuid())
+  paymentId     String
+  payment       Payment     @relation(fields: [paymentId], references: [id], onDelete: Cascade)
+  rentInvoiceId String
+  rentInvoice   RentInvoice @relation(fields: [rentInvoiceId], references: [id], onDelete: Cascade)
+  amountAllocated Decimal
+}
+
+model DepositTransaction {
+  id                String        @id @default(uuid())
+  tenantProfileId   String
+  tenantProfile     TenantProfile @relation(fields: [tenantProfileId], references: [id], onDelete: Cascade)
+  amount            Decimal
+  collectedAt       DateTime
+  refundable        Boolean       @default(true)
+  refunded          Boolean       @default(false)
+  deductionReason   String?
+  refundedAt        DateTime?
+  createdAt         DateTime      @default(now())
+}
+
+model Expense {
+  id            String      @id @default(uuid())
+  propertyId    String?
+  property      Property?   @relation(fields: [propertyId], references: [id], onDelete: SetNull)
+  category      String
+  title         String
+  amount        Decimal
+  date          DateTime
+  paymentMethod String?
+  vendor        String?
+  description   String?
+  receiptPath   String?
+  recordedBy    String
+  recordedByUser User       @relation("ExpenseRecordedBy", fields: [recordedBy], references: [id], onDelete: SetNull)
+  createdAt     DateTime    @default(now())
+}
+
+model ExpenseCategory {
+  id          String  @id @default(uuid())
+  name        String  @unique
+  description String?
+  isActive    Boolean @default(true)
+}
+
+// ---------------------------------------------------------------------------
+// Complaints
+// ---------------------------------------------------------------------------
+model Complaint {
+  id                String      @id @default(uuid())
+  propertyId        String?
+  property          Property?   @relation(fields: [propertyId], references: [id], onDelete: SetNull)
+  floorId           String?
+  roomId            String?
+  tenantProfileId   String?
+  tenantProfile     TenantProfile? @relation(fields: [tenantProfileId], references: [id], onDelete: SetNull)
+  title             String
+  description       String
+  category          String
+  priority          String
+  status            String @default("active")      // open, assigned, in_progress, resolved, closed
+  assignedStaffId   String?
+  imagePath         String?
+  createdAt         DateTime    @default(now())
+  resolvedAt        DateTime?
+  createdBy         String
+  createdByUser     User        @relation("ComplaintCreatedBy", fields: [createdBy], references: [id], onDelete: SetNull)
+
+  comments          ComplaintComment[]
+}
+
+model ComplaintComment {
+  id            String    @id @default(uuid())
+  complaintId   String
+  complaint     Complaint @relation(fields: [complaintId], references: [id], onDelete: Cascade)
+  userId        String
+  comment       String
+  createdAt     DateTime  @default(now())
+}
+
+// ---------------------------------------------------------------------------
+// Staff
+// ---------------------------------------------------------------------------
+model StaffAssignment {
+  id            String   @id @default(uuid())
+  propertyId    String?
+  userId        String
+  user          User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  role          String
+  permissions   Json
+  assignedAt    DateTime @default(now())
+  isActive      Boolean  @default(true)
+}
+
+// ---------------------------------------------------------------------------
+// Notifications
+// ---------------------------------------------------------------------------
+model Notification {
+  id            String   @id @default(uuid())
+  tenantId      String?
+  tenant        Tenant?  @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  type          String
+  title         String
+  message       String
+  data          Json
+  channel       String
+  status        String @default("active")
+  sentAt        DateTime?
+  createdAt     DateTime @default(now())
+}
+
+// ---------------------------------------------------------------------------
+// Files
+// ---------------------------------------------------------------------------
+model FileAttachment {
+  id            String   @id @default(uuid())
+  relatedId     String
+  relatedType   String
+  storagePath   String
+  mimeType      String
+  size          Int
+  uploadedBy    String
+  uploadedAt    DateTime @default(now())
+  isPublic      Boolean  @default(false)
+}
+
+// ---------------------------------------------------------------------------
+// Owner settings
+// ---------------------------------------------------------------------------
+model OwnerSettings {
+  id            String   @id @default(uuid())
+  tenantId      String
+  tenant        Tenant   @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  key           String
+  value         String
+  updatedAt     DateTime @updatedAt
+
+  @@unique([tenantId, key])
+}
+
+// ---------------------------------------------------------------------------
+// Idempotency
+// ---------------------------------------------------------------------------
+model IdempotencyRecord {
+  id            String   @id @default(uuid())
+  key           String   @unique
+  tenantId      String?
+  result        Json
+  createdAt     DateTime @default(now())
+  expiresAt     DateTime
+}

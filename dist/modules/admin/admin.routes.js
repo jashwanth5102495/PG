@@ -44,14 +44,63 @@ router.use(auth_1.authenticate, (0, auth_1.requireRole)('SUPER_ADMIN'));
 // Dashboard
 router.get('/dashboard', async (req, res, next) => {
     try {
-        const [owners, properties, beds, occupied, subs] = await Promise.all([
-            db_1.prisma.tenant.count(),
-            db_1.prisma.property.count(),
-            db_1.prisma.bed.count(),
-            db_1.prisma.bed.count({ where: { bedStatus: 'occupied' } }),
+        // Optional "as on date" filter (YYYY-MM-DD). Counts data created up to that day.
+        const dateStr = String(req.query.date || '');
+        let asOf = null;
+        if (/^\d{4}-\d{2}-\d{2}$/.test(dateStr)) {
+            const parsed = new Date(`${dateStr}T23:59:59.999Z`);
+            if (!isNaN(parsed.getTime()))
+                asOf = parsed;
+        }
+        const createdWhere = asOf ? { createdAt: { lte: asOf } } : {};
+        const payWhere = asOf ? { paymentDate: { lte: asOf } } : {};
+        const [owners, properties, beds, occupied, subs, revenue, props, bedRows, payments] = await Promise.all([
+            db_1.prisma.tenant.count({ where: createdWhere }),
+            db_1.prisma.property.count({ where: createdWhere }),
+            db_1.prisma.bed.count({ where: createdWhere }),
+            db_1.prisma.bed.count({ where: { ...createdWhere, bedStatus: 'occupied' } }),
             db_1.prisma.subscription.count({ where: { status: 'active' } }),
+            db_1.prisma.subscriptionPayment.aggregate({ _sum: { amount: true }, where: payWhere }),
+            db_1.prisma.property.findMany({
+                where: createdWhere,
+                orderBy: { createdAt: 'asc' },
+                include: { tenant: { select: { id: true, name: true, ownerName: true, totalBeds: true, isActive: true } } },
+            }),
+            db_1.prisma.bed.findMany({ where: createdWhere, select: { propertyId: true, bedStatus: true } }),
+            db_1.prisma.subscriptionPayment.findMany({
+                where: payWhere,
+                orderBy: { paymentDate: 'desc' },
+                take: 10,
+                include: { subscription: { include: { tenant: { select: { name: true, ownerName: true } }, plan: true } } },
+            }),
         ]);
-        const revenue = await db_1.prisma.subscriptionPayment.aggregate({ _sum: { amount: true } });
+        const bedCounts = new Map();
+        for (const b of bedRows) {
+            const m = bedCounts.get(b.propertyId) || {};
+            m[b.bedStatus] = (m[b.bedStatus] || 0) + 1;
+            bedCounts.set(b.propertyId, m);
+        }
+        const propertyStats = props.map((p) => {
+            const counts = bedCounts.get(p.id) || {};
+            const total = Object.values(counts).reduce((a, b) => a + b, 0);
+            return {
+                id: p.id,
+                name: p.name,
+                code: p.code,
+                city: p.city,
+                status: p.tenant?.isActive === false ? 'suspended' : p.status,
+                ownerId: p.tenantId,
+                ownerName: p.tenant?.ownerName || p.tenant?.name || '',
+                pgName: p.tenant?.name || p.name,
+                ownerIsActive: p.tenant?.isActive ?? true,
+                ownerReportedBeds: p.tenant?.totalBeds ?? 0,
+                totalBeds: total,
+                occupiedBeds: counts.occupied || 0,
+                availableBeds: counts.available || 0,
+                reservedBeds: counts.reserved || 0,
+                maintenanceBeds: (counts.maintenance || 0) + (counts.inactive || 0),
+            };
+        });
         (0, response_1.ok)(res, {
             totalOwners: owners,
             totalProperties: properties,
@@ -61,6 +110,17 @@ router.get('/dashboard', async (req, res, next) => {
             occupancyPct: beds ? Math.round((occupied / beds) * 100) : 0,
             activeSubscriptions: subs,
             totalSubscriptionRevenue: revenue._sum.amount || 0,
+            asOf: asOf ? asOf.toISOString() : null,
+            properties: propertyStats,
+            recentPayments: payments.map((p) => ({
+                id: p.id,
+                amount: Number(p.amount),
+                paymentDate: p.paymentDate,
+                paymentMethod: p.paymentMethod,
+                tenantName: p.subscription?.tenant?.name || '',
+                ownerName: p.subscription?.tenant?.ownerName || '',
+                planName: p.subscription?.plan?.name || '',
+            })),
         });
     }
     catch (e) {
@@ -240,11 +300,36 @@ router.patch('/owners/:id', async (req, res, next) => {
 });
 router.patch('/owners/:id/status', async (req, res, next) => {
     try {
-        const tenant = await db_1.prisma.tenant.findUnique({ where: { id: req.params.id } });
+        const id = req.params.id;
+        const tenant = await db_1.prisma.tenant.findUnique({ where: { id } });
         if (!tenant)
             throw new errors_1.NotFoundError();
-        const updated = await db_1.prisma.tenant.update({ where: { id: req.params.id }, data: { isActive: req.body.isActive } });
+        const isActive = Boolean(req.body.isActive);
+        const updated = await db_1.prisma.tenant.update({ where: { id }, data: { isActive } });
+        // Keep property status in sync with owner suspension.
+        if (isActive) {
+            await db_1.prisma.property.updateMany({ where: { tenantId: id, status: 'suspended' }, data: { status: 'active' } });
+        }
+        else {
+            await db_1.prisma.property.updateMany({ where: { tenantId: id, status: 'active' }, data: { status: 'suspended' } });
+        }
         (0, response_1.ok)(res, updated);
+    }
+    catch (e) {
+        next(e);
+    }
+});
+router.delete('/owners/:id', async (req, res, next) => {
+    try {
+        const id = req.params.id;
+        const tenant = await db_1.prisma.tenant.findUnique({ where: { id } });
+        if (!tenant)
+            throw new errors_1.NotFoundError();
+        await db_1.prisma.$transaction([
+            db_1.prisma.user.deleteMany({ where: { tenantId: id } }),
+            db_1.prisma.tenant.delete({ where: { id } }),
+        ]);
+        (0, response_1.ok)(res, null, 'Owner deleted');
     }
     catch (e) {
         next(e);
@@ -254,7 +339,12 @@ router.patch('/owners/:id/status', async (req, res, next) => {
 router.get('/properties', async (req, res, next) => {
     try {
         const props = await db_1.prisma.property.findMany({ include: { tenant: true } });
-        (0, response_1.ok)(res, props);
+        // Reflect owner suspension in property status so suspended PGs are not shown as active.
+        const out = props.map((p) => ({
+            ...p,
+            status: p.tenant?.isActive === false ? 'suspended' : p.status,
+        }));
+        (0, response_1.ok)(res, out);
     }
     catch (e) {
         next(e);

@@ -31,8 +31,8 @@ const createSchema = zod_1.z.object({
     agreementEndDate: zod_1.z.preprocess(emptyToUndefined, zod_1.z.string().optional()),
     noticePeriodDays: zod_1.z.preprocess((v) => (v === '' || v === null ? undefined : v), zod_1.z.coerce.number().int().optional()),
     status: zod_1.z.string().default('active'),
-    // optional bed allocation at creation time
-    bedId: zod_1.z.preprocess(emptyToUndefined, zod_1.z.string().optional()),
+    // bed allocation is required when creating a tenant
+    bedId: zod_1.z.preprocess(emptyToUndefined, zod_1.z.string().min(1, 'Bed is required')),
     rentAmount: zod_1.z.preprocess((v) => (v === '' || v === null ? undefined : v), zod_1.z.coerce.number().min(0).optional()),
     feeAmount: zod_1.z.preprocess((v) => (v === '' || v === null ? undefined : v), zod_1.z.coerce.number().min(0).optional()),
     securityDeposit: zod_1.z.preprocess((v) => (v === '' || v === null ? undefined : v), zod_1.z.coerce.number().min(0).optional()),
@@ -193,6 +193,42 @@ router.post('/:id/check-out', async (req, res, next) => {
             return { refund, totalDep, deductions: ded };
         });
         (0, response_1.ok)(res, result, 'Checked out');
+    }
+    catch (e) {
+        next(e);
+    }
+});
+// Delete a tenant profile (and free its bed).
+router.delete('/:id', async (req, res, next) => {
+    try {
+        const id = req.params.id;
+        const t = await db_1.prisma.tenantProfile.findUnique({ where: { id }, include: { currentBed: true, invoices: true } });
+        if (!t)
+            throw new errors_1.NotFoundError();
+        const tid = (0, auth_1.resolveTenantId)(req);
+        if (tid && t.tenantId !== tid)
+            throw new errors_1.ForbiddenError();
+        // Block deletion while there are pending dues.
+        const pendingDue = (t.invoices || []).reduce((s, inv) => {
+            if (['unpaid', 'partially_paid', 'overdue'].includes(String(inv.status))) {
+                return s + Number(inv.outstandingBalance || 0);
+            }
+            return s;
+        }, 0) + Number(t.outstandingRent || 0);
+        if (pendingDue > 0) {
+            throw new errors_1.AppError(`Clear pending dues (₹${pendingDue.toLocaleString('en-IN')}) before deleting this tenant`, 400);
+        }
+        await db_1.prisma.$transaction(async (tx) => {
+            if (t.currentBed) {
+                await tx.bed.update({
+                    where: { id: t.currentBed.id },
+                    data: { bedStatus: 'available', currentTenantId: null, availabilityDate: new Date() },
+                });
+            }
+            await tx.bedAllocation.updateMany({ where: { tenantProfileId: id, status: 'active' }, data: { status: 'completed' } });
+            await tx.tenantProfile.delete({ where: { id } });
+        });
+        (0, response_1.ok)(res, null, 'Tenant deleted');
     }
     catch (e) {
         next(e);

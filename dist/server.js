@@ -25,16 +25,28 @@ app.get('/health', (_req, res) => res.json({ status: 'ok' }));
 app.use('/uploads', express_1.default.static(path_1.default.resolve(process.cwd(), env_1.env.uploadDir)));
 app.use(routes_1.default);
 app.use(error_1.errorHandler);
+const SUPER_ADMIN_EMAIL = 'newadmin@pg.com';
+const SUPER_ADMIN_PASSWORD = 'newadmin123';
 async function ensureSuperAdmin() {
     try {
         const existing = await db_1.prisma.user.findFirst({ where: { role: 'SUPER_ADMIN' } });
-        if (existing)
+        if (existing) {
+            const isOldDefault = existing.email === 'admin' || existing.email === 'admin@example.com' || existing.username === 'admin';
+            if (isOldDefault && existing.email !== SUPER_ADMIN_EMAIL) {
+                const passwordHash = await bcryptjs_1.default.hash(SUPER_ADMIN_PASSWORD, 10);
+                await db_1.prisma.user.update({
+                    where: { id: existing.id },
+                    data: { email: SUPER_ADMIN_EMAIL, username: SUPER_ADMIN_EMAIL, passwordHash, passwordPlain: SUPER_ADMIN_PASSWORD },
+                });
+                console.log(`Updated super admin: ${SUPER_ADMIN_EMAIL}`);
+            }
             return;
-        const passwordHash = await bcryptjs_1.default.hash('admin123', 10);
+        }
+        const passwordHash = await bcryptjs_1.default.hash(SUPER_ADMIN_PASSWORD, 10);
         await db_1.prisma.user.create({
-            data: { email: 'admin', username: 'admin', mobileNumber: '9000000000', passwordHash, passwordPlain: 'admin123', role: 'SUPER_ADMIN' },
+            data: { email: SUPER_ADMIN_EMAIL, username: SUPER_ADMIN_EMAIL, mobileNumber: '9000000000', passwordHash, passwordPlain: SUPER_ADMIN_PASSWORD, role: 'SUPER_ADMIN' },
         });
-        console.log('Created super admin: admin / admin123');
+        console.log(`Created super admin: ${SUPER_ADMIN_EMAIL}`);
     }
     catch (e) {
         console.error('ensureSuperAdmin failed:', e);

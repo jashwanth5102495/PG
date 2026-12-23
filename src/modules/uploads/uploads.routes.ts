@@ -7,20 +7,25 @@ import { authenticate, AuthRequest } from '../../middleware/auth';
 import { created } from '../../utils/response';
 import { AppError } from '../../utils/errors';
 import { env } from '../../config/env';
+import { uploadBuffer } from '../../lib/storage';
 
 const router = Router();
 router.use(authenticate);
 
-export const uploadRoot = path.resolve(process.cwd(), env.uploadDir);
-fs.mkdirSync(uploadRoot, { recursive: true });
+const useMinio = !!(process.env.MINIO_PRIVATE_ENDPOINT || process.env.MINIO_PUBLIC_ENDPOINT || process.env.MINIO_ENDPOINT);
 
-const storage = multer.diskStorage({
-  destination: (_req, _file, cb) => cb(null, uploadRoot),
-  filename: (_req, file, cb) => {
-    const ext = path.extname(file.originalname || '').toLowerCase() || '.jpg';
-    cb(null, `${uuid()}${ext}`);
-  },
-});
+export const uploadRoot = path.resolve(process.cwd(), env.uploadDir);
+if (!useMinio) fs.mkdirSync(uploadRoot, { recursive: true });
+
+const storage = useMinio
+  ? multer.memoryStorage()
+  : multer.diskStorage({
+      destination: (_req, _file, cb) => cb(null, uploadRoot),
+      filename: (_req, file, cb) => {
+        const ext = path.extname(file.originalname || '').toLowerCase() || '.jpg';
+        cb(null, `${uuid()}${ext}`);
+      },
+    });
 
 const upload = multer({
   storage,
@@ -31,11 +36,16 @@ const upload = multer({
   },
 });
 
-router.post('/', upload.single('file'), (req: AuthRequest, res, next) => {
+router.post('/', upload.single('file'), async (req: AuthRequest, res, next) => {
   try {
     if (!req.file) throw new AppError('file is required', 400);
-    const rel = `/uploads/${req.file.filename}`;
-    created(res, { path: rel, filename: req.file.filename, mimeType: req.file.mimetype, size: req.file.size }, 'Uploaded');
+    if (useMinio) {
+      const { url } = await uploadBuffer(req.file.buffer, req.file.originalname, req.file.mimetype);
+      created(res, { path: url, filename: path.basename(url), mimeType: req.file.mimetype, size: req.file.size }, 'Uploaded');
+    } else {
+      const rel = `/uploads/${req.file.filename}`;
+      created(res, { path: rel, filename: req.file.filename, mimeType: req.file.mimetype, size: req.file.size }, 'Uploaded');
+    }
   } catch (e) { next(e); }
 });
 

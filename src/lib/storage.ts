@@ -48,7 +48,7 @@ export async function ensureBucket() {
 }
 
 export function publicUrl(key: string) {
-  const base = cfg.publicUrl.replace(/\/$/, '');
+  const base = cfg.publicUrl.replace(/\/$/, '').replace(/:443$/, '').replace(/:80$/, '');
   return `${base}/${bucketName}/${key}`;
 }
 

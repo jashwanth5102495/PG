@@ -55,7 +55,7 @@ async function ensureBucket() {
     bucketReady = true;
 }
 function publicUrl(key) {
-    const base = cfg.publicUrl.replace(/\/$/, '');
+    const base = cfg.publicUrl.replace(/\/$/, '').replace(/:443$/, '').replace(/:80$/, '');
     return `${base}/${exports.bucketName}/${key}`;
 }
 async function uploadBuffer(buffer, originalName, mimeType) {
